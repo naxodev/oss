@@ -1,0 +1,64 @@
+name: Preview packages
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'labeled' || github.event.label.name == 'publish-preview') &&
+      contains(github.event.pull_request.labels.*.name, 'publish-preview')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERSION: 0.0.0-pr.${{ github.event.pull_request.number }}.${{ github.run_number }}.${{ github.run_attempt }}
+    concurrency:
+      group: preview-packages-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - run: bun install --frozen-lockfile
+
+      - name: Build both plugins
+        env:
+          NX_NO_CLOUD: 'true'
+        run: |
+          projects=(gonx nx-cloudflare)
+          for project in "${projects[@]}"; do
+            (cd "packages/$project" && npm pkg set "version=$VERSION")
+          done
+          bunx nx run-many -t build -p "${projects[@]}" --skip-nx-cache
+
+      - name: Pack and check preview archives
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/preview"
+          for project in gonx nx-cloudflare; do
+            npm pack "./dist/packages/$project" --ignore-scripts --pack-destination "$RUNNER_TEMP/preview"
+            archive="$RUNNER_TEMP/preview/naxodev-$project-$VERSION.tgz"
+            tar -xOzf "$archive" package/package.json | bun tools/scripts/assert-package-manifest.ts "$project" "$VERSION"
+            tar -tzf "$archive" package/src/index.js > /dev/null
+          done
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: preview-packages-pr-${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/preview/*.tgz
+          if-no-files-found: error
+          retention-days: 14

@@ -61,7 +61,7 @@ CI maps every non-prerelease to `latest` — publishing a patch of an **older ma
 gh workflow run publish.yml -f tag=<project>@vX.Y.Z
 ```
 
-Or use the Actions UI. The job is idempotent — if the version is already live it succeeds without republishing.
+Run the dispatch from `main`, or use the Actions UI. If the version is already live, the job verifies it without republishing. For a new publish, the tag must point to the triggering commit so npm provenance identifies the source. To recover an unpublished tag after `main` has moved, rerun the original tag-push run.
 
 ### Verify
 
@@ -75,9 +75,13 @@ Non-null attestations means provenance is present; the package page on npmjs.com
 
 ### Trusted publisher (one-time npm setup)
 
-Each package's npmjs.com settings must point Trusted Publisher at repository `naxodev/oss`, workflow **`publish.yml`**, with the environment field **left blank** (the preview job runs without an environment; a single trusted-publisher entry covers both jobs). After this workflow lands, publishes fail loudly with an OIDC error until the Trusted Publisher entry is updated from the previous `publish-pr.yml` filename.
+For each package (`@naxodev/gonx` and `@naxodev/nx-cloudflare`), replace any npm trusted publisher that has a blank environment. npm cannot edit an existing connection. Delete the old connection and create a GitHub Actions connection for `naxodev/oss`, workflow `publish.yml`, environment **`production`**. Allow direct `npm publish`; this workflow does not need `npm dist-tag` permission. Schedule each replacement within two days of that package’s next publish. A new connection expires unless its first publish succeeds within that window. See [npm trusted publishers](https://docs.npmjs.com/trusted-publishers/).
 
-Also create a GitHub Environment named `production` (repo Settings → Environments) and add yourself as a required reviewer to gate production publishes.
+In GitHub Settings → Environments → `production`, require `NachoVazquez` as reviewer and allow deployments from `main` and the tags `gonx@v*` and `nx-cloudflare@v*`. Restrict creation, updates, and deletion of those tags to the release maintainer through a tag ruleset.
+
+### Try a PR build
+
+Add the `publish-preview` label to a same-repository PR. Open its **Preview packages** Actions run and download the `preview-packages-pr-…` artifact. Unzip it and install the tarball you want in a test workspace, for example `npm install ./naxodev-gonx-0.0.0-pr.<pr>.<run>.<attempt>.tgz`. These artifacts expire after 14 days. Preview builds do not update npm versions or dist-tags.
 
 ### Dist-tag hygiene
 
