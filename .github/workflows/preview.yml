@@ -11,16 +11,18 @@ jobs:
   preview:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'labeled' || github.event.label.name == 'publish-preview') &&
       contains(github.event.pull_request.labels.*.name, 'publish-preview')
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      VERSION: 0.0.0-pr.${{ github.event.pull_request.number }}.${{ github.run_number }}.${{ github.run_attempt }}
     concurrency:
       group: preview-packages-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - uses: oven-sh/setup-bun@v2
@@ -33,19 +35,25 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
-      - name: Build and pack both plugins
+      - name: Build both plugins
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           NX_NO_CLOUD: 'true'
         run: |
-          version="0.0.0-pr.$PR_NUMBER.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
-          for project in gonx nx-cloudflare; do
-            (cd "packages/$project" && npm pkg set "version=$version")
+          projects=(gonx nx-cloudflare)
+          for project in "${projects[@]}"; do
+            (cd "packages/$project" && npm pkg set "version=$VERSION")
           done
-          bunx nx run-many -t build -p gonx nx-cloudflare --skip-nx-cache
-          mkdir -p "$RUNNER_TEMP/preview"
+          bunx nx run-many -t build -p "${projects[@]}" --skip-nx-cache
+
+      - name: Pack and check preview archives
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/preview"
           for project in gonx nx-cloudflare; do
             npm pack "./dist/packages/$project" --ignore-scripts --pack-destination "$RUNNER_TEMP/preview"
+            archive="$RUNNER_TEMP/preview/naxodev-$project-$VERSION.tgz"
+            tar -xOzf "$archive" package/package.json | bun tools/scripts/assert-package-manifest.ts "$project" "$VERSION"
+            tar -tzf "$archive" package/src/index.js > /dev/null
           done
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

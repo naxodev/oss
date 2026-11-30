@@ -61,7 +61,7 @@ CI maps every non-prerelease to `latest` — publishing a patch of an **older ma
 gh workflow run publish.yml -f tag=<project>@vX.Y.Z
 ```
 
-Or use the Actions UI. The job is idempotent — if the version is already live it succeeds without republishing.
+Run the dispatch from `main`, or use the Actions UI. If the version is already live, the job verifies it without republishing. For a new publish, the tag must point to the triggering commit so npm provenance identifies the source. To recover an unpublished tag after `main` has moved, rerun the original tag-push run.
 
 ### Verify
 
@@ -75,9 +75,9 @@ Non-null attestations means provenance is present; the package page on npmjs.com
 
 ### Trusted publisher (one-time npm setup)
 
-For both `@naxodev/gonx` and `@naxodev/nx-cloudflare`, set the npm trusted publisher to GitHub Actions, repository `naxodev/oss`, workflow `publish.yml`, and environment **`production`**. If the existing publisher has a blank environment, update it on npm. The workflow file alone cannot enforce this restriction on npm's side.
+For each package (`@naxodev/gonx` and `@naxodev/nx-cloudflare`), replace any npm trusted publisher that has a blank environment. npm cannot edit an existing connection. Delete the old connection and create a GitHub Actions connection for `naxodev/oss`, workflow `publish.yml`, environment **`production`**. Allow direct `npm publish`; this workflow does not need `npm dist-tag` permission. Schedule each replacement within two days of that package’s next publish. A new connection expires unless its first publish succeeds within that window. See [npm trusted publishers](https://docs.npmjs.com/trusted-publishers/).
 
-In GitHub Settings → Environments → `production`, require a release reviewer and restrict deployments to the default branch (for manual reruns) and the two release tag patterns (`gonx@v*`, `nx-cloudflare@v*`). Restrict creation and updates of those tags to release maintainers using tag rulesets. A tag author chooses the source that the production job builds.
+In GitHub Settings → Environments → `production`, require `NachoVazquez` as reviewer and allow deployments from `main` and the tags `gonx@v*` and `nx-cloudflare@v*`. Restrict creation, updates, and deletion of those tags to the release maintainer through a tag ruleset.
 
 ### Try a PR build
 

@@ -18,7 +18,7 @@ permissions:
 jobs:
   publish-production:
     name: Publish Production Release
-    if: github.event_name == 'push' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: (github.event_name == 'push' && !github.event.deleted) || (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
@@ -43,6 +43,14 @@ jobs:
             echo '::error::Expected a supported project and an exact stable or prerelease version'
             exit 1
           fi
+          # npm semver bounds each core component to Number.MAX_SAFE_INTEGER.
+          IFS=. read -ra components <<< "${BASH_REMATCH[2]}"
+          for n in "${components[@]}"; do
+            if [[ ${#n} -gt 16 || $n -gt 9007199254740991 ]]; then
+              echo '::error::Release version exceeds the npm numeric limit'
+              exit 1
+            fi
+          done
           project=${RELEASE_TAG%@v*}
           version=${RELEASE_TAG#*@v}
           dist_tag=latest
@@ -50,23 +58,13 @@ jobs:
           printf 'tag=%s\nproject=%s\nversion=%s\ndist_tag=%s\n' \
             "$RELEASE_TAG" "$project" "$version" "$dist_tag" >> "$GITHUB_OUTPUT"
 
-      - name: Checkout release tag
+      - name: Checkout the commit identified by npm provenance
         uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ steps.meta.outputs.tag }}
+          ref: ${{ github.sha }}
+          # A dispatch from main also needs the requested tag for comparison.
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
           persist-credentials: false
-
-      - name: Checkout registry verification tools
-        # A manual rerun of an old release uses the verifier from this workflow.
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: .publish-tools
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            tools/scripts/npm-registry.ts
-            tools/scripts/published-package.ts
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -88,43 +86,44 @@ jobs:
       - name: Upgrade npm for OIDC trusted publishing
         run: npm install -g npm@11
 
-      - name: Assert source manifest matches tag
-        env:
-          PROJECT: ${{ steps.meta.outputs.project }}
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          node <<'NODE'
-          const { PROJECT, VERSION } = process.env;
-          const pkg = require(`./packages/${PROJECT}/package.json`);
-          if (pkg.name !== `@naxodev/${PROJECT}` || pkg.version !== VERSION)
-            throw new Error('Source manifest does not match release tag');
-          NODE
-
       - name: Check whether version is already published
         id: published
-        run: bun .publish-tools/tools/scripts/published-package.ts check
+        run: bun tools/scripts/published-package.ts check
         env:
           NPM_PACKAGE_NAMES: '@naxodev/${{ steps.meta.outputs.project }}'
           NPM_PACKAGE_VERSION: ${{ steps.meta.outputs.version }}
+
+      - name: Check manual release commit
+        if: github.event_name == 'workflow_dispatch' && steps.published.outputs.skip != 'true'
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          tag_commit=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+            echo '::error::Rerun the original release tag workflow to publish this commit'
+            exit 1
+          fi
+
+      - name: Assert source manifest matches tag
+        if: steps.published.outputs.skip != 'true'
+        env:
+          PROJECT: ${{ steps.meta.outputs.project }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: bun tools/scripts/assert-package-manifest.ts "$PROJECT" "$VERSION" < "packages/$PROJECT/package.json"
 
       - name: Build package
         if: steps.published.outputs.skip != 'true'
         env:
           PROJECT: ${{ steps.meta.outputs.project }}
-        run: bunx nx run "$PROJECT:build"
+          NX_NO_CLOUD: 'true'
+        run: bunx nx run "$PROJECT:build" --skip-nx-cache
 
       - name: Assert dist manifest matches tag
         if: steps.published.outputs.skip != 'true'
         env:
           PROJECT: ${{ steps.meta.outputs.project }}
           VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          node <<'NODE'
-          const { PROJECT, VERSION } = process.env;
-          const pkg = require(`./dist/packages/${PROJECT}/package.json`);
-          if (pkg.name !== `@naxodev/${PROJECT}` || pkg.version !== VERSION)
-            throw new Error('Dist manifest does not match release tag');
-          NODE
+        run: bun tools/scripts/assert-package-manifest.ts "$PROJECT" "$VERSION" < "dist/packages/$PROJECT/package.json"
 
       - name: Publish package
         if: steps.published.outputs.skip != 'true'
@@ -135,7 +134,7 @@ jobs:
         run: npm publish "dist/packages/$PROJECT" --tag "$DIST_TAG" --access public --ignore-scripts
 
       - name: Verify package is live
-        run: bun .publish-tools/tools/scripts/published-package.ts verify
+        run: bun tools/scripts/published-package.ts verify
         env:
           NPM_PACKAGE_NAMES: '@naxodev/${{ steps.meta.outputs.project }}'
           NPM_PACKAGE_VERSION: ${{ steps.meta.outputs.version }}
